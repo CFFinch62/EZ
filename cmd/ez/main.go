@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1272,175 +1273,193 @@ func runFileDebug(filename string) {
 	// For simplicity, skip full type checking in debug mode for now
 	// In production, you'd want to do the full type checking like runFile does
 
-// Type check the main program
-tc := typechecker.NewTypeChecker(source, absPath)
-tc.CheckProgram(program)
+	// Type check the main program
+	tc := typechecker.NewTypeChecker(source, absPath)
+	tc.CheckProgram(program)
 
-if tc.Errors().HasErrors() {
-fmt.Print(errors.FormatErrorList(tc.Errors()))
-os.Exit(1)
-}
+	if tc.Errors().HasErrors() {
+		fmt.Print(errors.FormatErrorList(tc.Errors()))
+		os.Exit(1)
+	}
 
-// Set up the evaluation context
-ctx := &interpreter.EvalContext{
-Loader:      loader,
-CurrentFile: absPath,
-}
-interpreter.SetEvalContext(ctx)
+	// Set up the evaluation context
+	ctx := &interpreter.EvalContext{
+		Loader:      loader,
+		CurrentFile: absPath,
+	}
+	interpreter.SetEvalContext(ctx)
 
-// Create and configure the debugger
-dbg := debugger.New()
-dbg.Enable()
+	// Create and configure the debugger
+	dbg := debugger.New()
+	dbg.Enable()
 
-// Create CLI handler for interactive debugging
-handler := debugger.NewCLIHandler(dbg, os.Stdin, os.Stdout)
-dbg.SetEventHandler(handler)
+	// Create CLI handler for interactive debugging
+	handler := debugger.NewCLIHandler(dbg, os.Stdin, os.Stdout)
+	dbg.SetEventHandler(handler)
 
-// Set global debugger so the interpreter can access it
-debugger.SetGlobalDebugger(dbg)
+	// Set global debugger so the interpreter can access it
+	debugger.SetGlobalDebugger(dbg)
 
-// Print debug mode banner
-fmt.Println("╔══════════════════════════════════════════════════════════╗")
-fmt.Println("║        EZ Interactive Debugger - Debug Mode             ║")
-fmt.Println("╚══════════════════════════════════════════════════════════╝")
-fmt.Printf("\nDebugging: %s\n", filename)
-fmt.Println("Type 'help' at the debug prompt for available commands")
-fmt.Println("Execution will start automatically. Use 'step' to begin stepping.\n")
+	// Print debug mode banner
+	fmt.Println("╔══════════════════════════════════════════════════════════╗")
+	fmt.Println("║        EZ Interactive Debugger - Debug Mode             ║")
+	fmt.Println("╚══════════════════════════════════════════════════════════╝")
+	fmt.Printf("\nDebugging: %s\n", filename)
+	fmt.Println("Type 'help' at the debug prompt for available commands")
+	fmt.Println("Execution will start automatically. Use 'step' to begin stepping.\n")
 
-// Set initial step mode to StepInto so we pause at first statement
-dbg.StepInto()
+	// Set initial step mode to StepInto so we pause at first statement
+	dbg.StepInto()
 
-// Create environment and evaluate
-env := interpreter.NewEnvironment()
-result := interpreter.Eval(program, env)
+	// Create environment and evaluate
+	env := interpreter.NewEnvironment()
+	result := interpreter.Eval(program, env)
 
-// Print any module loading warnings
-if ctx := interpreter.GetEvalContext(); ctx != nil && ctx.Loader != nil {
-for _, warning := range ctx.Loader.GetWarnings() {
-fmt.Print(errors.FormatError(warning))
-}
-}
+	// Print any module loading warnings
+	if ctx := interpreter.GetEvalContext(); ctx != nil && ctx.Loader != nil {
+		for _, warning := range ctx.Loader.GetWarnings() {
+			fmt.Print(errors.FormatError(warning))
+		}
+	}
 
-// Check for evaluation errors
-if errObj, ok := result.(*interpreter.Error); ok {
-printRuntimeError(errObj, source, filename)
-os.Exit(1)
-}
+	// Check for evaluation errors
+	if errObj, ok := result.(*interpreter.Error); ok {
+		printRuntimeError(errObj, source, filename)
+		os.Exit(1)
+	}
 
-// Look for main function and call it
-if mainFn, ok := env.Get("main"); ok {
-if fn, ok := mainFn.(*interpreter.Function); ok {
-fnEnv := interpreter.NewEnclosedEnvironment(env)
-mainResult := interpreter.Eval(fn.Body, fnEnv)
+	// Look for main function and call it
+	if mainFn, ok := env.Get("main"); ok {
+		if fn, ok := mainFn.(*interpreter.Function); ok {
+			fnEnv := interpreter.NewEnclosedEnvironment(env)
+			mainResult := interpreter.Eval(fn.Body, fnEnv)
 
-// Check for errors from main
-if errObj, ok := mainResult.(*interpreter.Error); ok {
-printRuntimeError(errObj, source, filename)
-os.Exit(1)
-}
-}
-}
+			// Check for errors from main
+			if errObj, ok := mainResult.(*interpreter.Error); ok {
+				printRuntimeError(errObj, source, filename)
+				os.Exit(1)
+			}
+		}
+	}
 
-fmt.Println("\n✓ Program completed successfully")
+	fmt.Println("\n✓ Program completed successfully")
 }
 
 // runDebugServer runs a file with the JSON protocol debugger for IDE integration
 func runDebugServer(filename string) {
-data, err := os.ReadFile(filename)
-if err != nil {
-fmt.Fprintf(os.Stderr, "Error reading file: %v\n", err)
-os.Exit(1)
-}
+	// Helper to send JSON error event and exit
+	sendErrorAndExit := func(message string) {
+		errorEvent := map[string]interface{}{
+			"type":  "event",
+			"event": "error",
+			"data": map[string]interface{}{
+				"message": message,
+			},
+		}
+		if jsonData, err := json.Marshal(errorEvent); err == nil {
+			fmt.Fprintf(os.Stdout, "%s\n", jsonData)
+		}
+		os.Exit(1)
+	}
 
-// Get absolute path for module loading
-absPath, err := filepath.Abs(filename)
-if err != nil {
-fmt.Fprintf(os.Stderr, "Error resolving path: %v\n", err)
-os.Exit(1)
-}
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		sendErrorAndExit(fmt.Sprintf("Error reading file: %v", err))
+		return
+	}
 
-source := string(data)
-l := lexer.NewLexer(source)
-p := parser.NewWithSource(l, source, filename)
-program := p.ParseProgram()
+	// Get absolute path for module loading
+	absPath, err := filepath.Abs(filename)
+	if err != nil {
+		sendErrorAndExit(fmt.Sprintf("Error resolving path: %v", err))
+		return
+	}
 
-// Check for errors
-if len(l.Errors()) > 0 || p.EZErrors().HasErrors() {
-fmt.Fprintf(os.Stderr, "Parse errors in file\n")
-os.Exit(1)
-}
+	source := string(data)
+	l := lexer.NewLexer(source)
+	p := parser.NewWithSource(l, source, filename)
+	program := p.ParseProgram()
 
-// Type check
-tc := typechecker.NewTypeChecker(source, absPath)
-tc.CheckProgram(program)
-if tc.Errors().HasErrors() {
-fmt.Fprintf(os.Stderr, "Type check errors in file\n")
-os.Exit(1)
-}
+	// Check for errors
+	if len(l.Errors()) > 0 || p.EZErrors().HasErrors() {
+		sendErrorAndExit("Parse errors in file")
+		return
+	}
 
-// Initialize the module loader
-rootDir := filepath.Dir(absPath)
-loader := interpreter.NewModuleLoader(rootDir)
+	// Type check
+	tc := typechecker.NewTypeChecker(source, absPath)
+	tc.CheckProgram(program)
+	if tc.Errors().HasErrors() {
+		sendErrorAndExit("Type check errors in file")
+		return
+	}
 
-// Set up evaluation context
-ctx := &interpreter.EvalContext{
-Loader:      loader,
-CurrentFile: absPath,
-}
-interpreter.SetEvalContext(ctx)
+	// Initialize the module loader
+	rootDir := filepath.Dir(absPath)
+	loader := interpreter.NewModuleLoader(rootDir)
 
-// Create and configure the debugger
-dbg := debugger.New()
-dbg.Enable()
+	// Set up evaluation context
+	ctx := &interpreter.EvalContext{
+		Loader:      loader,
+		CurrentFile: absPath,
+	}
+	interpreter.SetEvalContext(ctx)
 
-// Create JSON protocol handler
-protocol := debugger.NewJSONProtocol(dbg, os.Stdin, os.Stdout)
+	// Redirect stdout to stderr BEFORE creating the protocol handler
+	// This ensures program output goes to stderr while JSON goes to the original stdout
+	originalStdout := os.Stdout
+	os.Stdout = os.Stderr
 
-// Create JSON event handler
-handler := debugger.NewJSONEventHandler(protocol)
-dbg.SetEventHandler(handler)
+	// Create and configure the debugger
+	dbg := debugger.New()
+	dbg.Enable()
 
-// Set global debugger
-debugger.SetGlobalDebugger(dbg)
+	// Create JSON protocol handler with original stdout
+	protocol := debugger.NewJSONProtocol(dbg, os.Stdin, originalStdout)
 
-// Start protocol handler in a goroutine
-go func() {
-if err := protocol.Start(); err != nil {
-fmt.Fprintf(os.Stderr, "Protocol error: %v\n", err)
-os.Exit(1)
-}
-}()
+	// Create JSON event handler
+	handler := debugger.NewJSONEventHandler(protocol)
+	dbg.SetEventHandler(handler)
 
-// Wait for initialize command, then execute program
-// The protocol handler will control execution via commands
+	// Set global debugger
+	debugger.SetGlobalDebugger(dbg)
 
-// For now, we start execution immediately in step mode
-dbg.StepInto()
+	// Start protocol handler in a goroutine
+	go func() {
+		if err := protocol.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "Protocol error: %v\n", err)
+			os.Exit(1)
+		}
+	}()
 
-// Create environment and evaluate
-env := interpreter.NewEnvironment()
-result := interpreter.Eval(program, env)
+	// Wait a moment for the protocol to initialize
+	// Then start execution - the debugger will pause at the first statement
+	// The protocol handler controls stepping via commands
+	dbg.StepInto()
 
-// Check for evaluation errors
-if errObj, ok := result.(*interpreter.Error); ok {
-// Send error event via protocol would go here
-fmt.Fprintf(os.Stderr, "Runtime error: %s\n", errObj.Message)
-os.Exit(1)
-}
+	// Create environment and evaluate
+	env := interpreter.NewEnvironment()
+	result := interpreter.Eval(program, env)
 
-// Look for main function and call it
-if mainFn, ok := env.Get("main"); ok {
-if fn, ok := mainFn.(*interpreter.Function); ok {
-fnEnv := interpreter.NewEnclosedEnvironment(env)
-mainResult := interpreter.Eval(fn.Body, fnEnv)
+	// Check for evaluation errors
+	if errObj, ok := result.(*interpreter.Error); ok {
+		fmt.Fprintf(os.Stderr, "Runtime error: %s\n", errObj.Message)
+		os.Exit(1)
+	}
 
-if errObj, ok := mainResult.(*interpreter.Error); ok {
-fmt.Fprintf(os.Stderr, "Runtime error: %s\n", errObj.Message)
-os.Exit(1)
-}
-}
-}
+	// Look for main function and call it
+	if mainFn, ok := env.Get("main"); ok {
+		if fn, ok := mainFn.(*interpreter.Function); ok {
+			fnEnv := interpreter.NewEnclosedEnvironment(env)
+			mainResult := interpreter.Eval(fn.Body, fnEnv)
 
-// Program completed - send exited event via protocol
-// This would be handled by the protocol
+			if errObj, ok := mainResult.(*interpreter.Error); ok {
+				fmt.Fprintf(os.Stderr, "Runtime error: %s\n", errObj.Message)
+				os.Exit(1)
+			}
+		}
+	}
+
+	// Program completed
+	os.Exit(0)
 }

@@ -118,7 +118,10 @@ var rootCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(replCmd, updateCmd, checkCmd, lexCmd, parseCmd, versionCmd, debugCmd, debugServerCmd)
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
-		CheckForUpdateAsync()
+		// Skip update check for debugserver - it uses stdout for JSON protocol
+		if cmd.Name() != "debugserver" {
+			CheckForUpdateAsync()
+		}
 	}
 	updateCmd.Flags().Bool("confirm", false, "Skip confirmation prompt")
 }
